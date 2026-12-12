@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>2-Col to 3-Col A4 MCQ Converter</title>
+  <style>
+    * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+    body {
+      margin: 0;
+      padding: 24px 16px;
+      background: #f4f5f7;
+      color: #111;
+      display: flex;
+      justify-content: center;
+    }
+    .card {
+      width: 100%;
+      max-width: 460px;
+      background: #fff;
+      border-radius: 14px;
+      padding: 22px;
+      box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+    }
+    h1 { font-size: 1.2rem; margin: 0 0 6px; }
+    p { font-size: 0.9rem; color: #555; margin: 0 0 18px; line-height: 1.4; }
+    .file-box {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 58px;
+      max-height: 108px;
+      overflow-y: auto;
+      padding: 14px 16px;
+      border: 2px dashed #bbb;
+      border-radius: 10px;
+      text-align: center;
+      cursor: pointer;
+      background: #fafafa;
+      margin-bottom: 14px;
+      font-weight: 600;
+    }
+    .file-box:hover { border-color: #2563eb; background: #eff6ff; }
+    #fileLabel {
+      display: block;
+      width: 100%;
+      overflow-wrap: anywhere;
+      word-break: break-word;
+      line-height: 1.35;
+    }
+    input[type="file"] { display: none; }
+    .row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      margin-bottom: 16px;
+      font-size: 0.82rem;
+    }
+    label span { display: block; color: #444; margin-bottom: 4px; }
+    input[type="number"] {
+      width: 100%;
+      padding: 8px;
+      border: 1px solid #ccc;
+      border-radius: 8px;
+    }
+    button {
+      width: 100%;
+      padding: 13px;
+      border: 0;
+      border-radius: 10px;
+      background: #2563eb;
+      color: #fff;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:disabled { background: #93c5fd; cursor: not-allowed; }
+    #status {
+      margin-top: 14px;
+      font-size: 0.88rem;
+      color: #222;
+      min-height: 20px;
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>2-Col → 3-Col A4 PDF</h1>
+    <p>Select a 2-column MCQ PDF to pack into a dense 3-column A4 sheet and download.</p>
+
+    <label class="file-box" for="pdfInput">
+      <span id="fileLabel">Tap to Add PDF File</span>
+      <input id="pdfInput" type="file" accept="application/pdf" />
+    </label>
+
+    <div class="row">
+      <label>
+        <span>Header Ratio (Page 1)</span>
+        <input id="headerRatio" type="number" step="0.01" min="0.05" max="0.40" value="0.20" />
+      </label>
+      <label>
+        <span>Old Divider X Ratio</span>
+        <input id="dividerRatio" type="number" step="0.005" min="0.40" max="0.60" value="0.50" />
+      </label>
+    </div>
+
+    <button id="convertBtn" disabled>Convert &amp; Download PDF</button>
+    <div id="status"></div>
+  </div>
+
+  <script src="https://cdn.jsdelivr.net/npm/jspdf@4.2.1/dist/jspdf.umd.min.js"></script>
+  <script type="module">
+    import * as pdfjsLib from "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.0.269/build/pdf.min.mjs";
+    pdfjsLib.GlobalWorkerOptions.workerSrc =
+      "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.0.269/build/pdf.worker.min.mjs";
+
+    const A4_W = 2480;
+    const A4_H = 3508;
+    const MARGIN = 0;
+    const COLS = 3;
+    const COL_GAP = 16;
+    const COL_W = Math.floor((A4_W - 2 * MARGIN - (COLS - 1) * COL_GAP) / COLS);
+    const MAX_COL_Y = A4_H - MARGIN;
+    const FOOTER_RESERVE_H = 62;
+    const RENDER_SCALE = 300 / 72;
+
+    const pdfInput = document.getElementById("pdfInput");
+    const fileLabel = document.getElementById("fileLabel");
+    const convertBtn = document.getElementById("convertBtn");
+    const statusEl = document.getElementById("status");
+    const headerRatioInput = document.getElementById("headerRatio");
+    const dividerRatioInput = document.getElementById("dividerRatio");
+
+    let selectedFile = null;
+
+    pdfInput.addEventListener("change", () => {
+      selectedFile = pdfInput.files?.[0] || null;
+      fileLabel.textContent = selectedFile ? selectedFile.name : "Tap to Add PDF File";
+      convertBtn.disabled = !selectedFile;
+      statusEl.textContent = "";
+    });
+
+    function makeCanvas(w, h) {
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(w));
+      c.height = Math.max(1, Math.round(h));
+      const ctx = c.getContext("2d", { willReadFrequently: true });
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, c.width, c.height);
+      return [c, ctx];
+    }
+
+    function cropRect(srcCanvas, x, y, w, h) {
+      const cw = Math.max(1, Math.min(srcCanvas.width - x, Math.round(w)));
+      const ch = Math.max(1, Math.min(srcCanvas.height - y, Math.round(h)));
+      const [out, ctx] = makeCanvas(cw, ch);
+      ctx.drawImage(srcCanvas, Math.round(x), Math.round(y), cw, ch, 0, 0, cw, ch);
+      return out;
+    }
+
+    function trimWhitespace(canvas, pad = 4) {
+      const { width: w, height: h } = canvas;
+      const data = canvas.getContext("2d").getImageData(0, 0, w, h).data;
+      let top = h, bottom = -1, left = w, right = -1;
+
+      for (let y = 0; y < h; y++) {
+        const rowOffset = y * w * 4;
+        for (let x = 0; x < w; x++) {
+          const idx = rowOffset + x * 4;
+          const r = data[idx], g = data[idx + 1], b = data[idx + 2];
+          if (255 - r > 30 || 255 - g > 30 || 255 - b > 30) {
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+            if (x < left) left = x;
+            if (x > right) right = x;
+          }
+        }
+      }
+      if (bottom < top || right < left) return canvas;
+      const x0 = Math.max(0, left - pad);
+      const y0 = Math.max(0, top - pad);
+      const x1 = Math.min(w, right + pad + 1);
+      const y1 = Math.min(h, bottom + pad + 1);
+      return cropRect(canvas, x0, y0, x1 - x0, y1 - y0);
+    }
+
+    function eraseCenterDivider(bodyCanvas, ratio, halfW = 8) {
+      const out = cropRect(bodyCanvas, 0, 0, bodyCanvas.width, bodyCanvas.height);
+      const ctx = out.getContext("2d");
+      const cx = Math.floor(out.width * ratio);
+      const x0 = Math.max(0, cx - halfW);
+      const x1 = Math.min(out.width, cx + halfW + 1);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(x0, 0, x1 - x0, out.height);
+      return out;
+    }
+
+    function scaleToWidth(canvas, targetW) {
+      const scale = targetW / canvas.width;
+      const targetH = Math.max(1, Math.round(canvas.height * scale));
+      const [out, ctx] = makeCanvas(targetW, targetH);
+      ctx.drawImage(canvas, 0, 0, targetW, targetH);
+      return out;
+    }
+
+    function findCleanGapCut(canvas, maxCutY, lookback = 100) {
+      if (maxCutY >= canvas.height) return canvas.height;
+      if (maxCutY <= 1) return maxCutY;
+
+      const start = Math.max(1, maxCutY - lookback);
+      const end = maxCutY;
+      const w = canvas.width;
+      const sliceH = end - start + 1;
+      const data = canvas.getContext("2d").getImageData(0, start, w, sliceH).data;
+
+      const rowDark = new Array(sliceH);
+      for (let r = 0; r < sliceH; r++) {
+        let dark = 0;
+        const rowOff = r * w * 4;
+        for (let x = 0; x < w; x++) {
+          const idx = rowOff + x * 4;
+          const lum = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+          if (lum < 200) dark++;
+        }
+        rowDark[r] = dark;
+      }
+
+      let bestCenter = maxCutY;
+      let bestLen = -1;
+      let bestDark = Infinity;
+
+      let runStart = null;
+      let runDark = 0;
+
+      for (let i = 0; i < sliceH; i++) {
+        const y = start + i;
+        const d = rowDark[i];
+        if (d <= 2) {
+          if (runStart === null) {
+            runStart = y;
+            runDark = 0;
+          }
+          runDark += d;
+        } else {
+          if (runStart !== null) {
+            const len = y - runStart;
+            if (len > bestLen || (len === bestLen && runDark < bestDark)) {
+              bestLen = len;
+              bestDark = runDark;
+              bestCenter = Math.floor((runStart + y - 1) / 2);
+            }
+            runStart = null;
+            runDark = 0;
+          }
+        }
+      }
+
+      if (runStart !== null) {
+        const len = (end + 1) - runStart;
+        if (len > bestLen || (len === bestLen && runDark < bestDark)) {
+          bestLen = len;
+          bestDark = runDark;
+          bestCenter = Math.floor((runStart + end) / 2);
+        }
+      }
+
+      if (bestLen <= 0) {
+        let minIdx = 0;
+        for (let i = 1; i < sliceH; i++) {
+          if (rowDark[i] < rowDark[minIdx]) minIdx = i;
+        }
+        bestCenter = start + minIdx;
+      }
+
+      return Math.max(1, Math.min(bestCenter, maxCutY));
+    }
+
+    function drawDividers(ctx, topY) {
+      ctx.save();
+      ctx.strokeStyle = "rgb(180, 180, 180)";
+      ctx.lineWidth = 2;
+      for (let i = 0; i < COLS - 1; i++) {
+        const dx = MARGIN + (i + 1) * COL_W + i * COL_GAP + Math.floor(COL_GAP / 2);
+        ctx.beginPath();
+        ctx.moveTo(dx, topY);
+        ctx.lineTo(dx, MAX_COL_Y);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawLastColumnFooter(ctx) {
+      const lastColRightX = MARGIN + COLS * COL_W + (COLS - 1) * COL_GAP - 10;
+      const line2Y = MAX_COL_Y - 8;
+      const line1Y = line2Y - 26;
+
+      ctx.save();
+      const topFont = "18px 'Times New Roman', Times, serif";
+      const nameFont = "italic 21px 'Times New Roman', Times, serif";
+
+      ctx.font = topFont;
+      const w1 = ctx.measureText("Edited by").width;
+      ctx.font = nameFont;
+      const w2 = ctx.measureText("Tahmid Towsif Safat").width;
+
+      const padX = 8;
+      const padY = 6;
+      const boxW = Math.max(w1, w2) + padX * 2;
+      const boxH = 52;
+      const boxLeftX = lastColRightX - boxW;
+      const boxTopY = line2Y - boxH + padY;
+
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(boxLeftX, boxTopY, boxW, boxH);
+
+      const textLeftX = boxLeftX + padX;
+      ctx.textAlign = "left";
+      ctx.textBaseline = "bottom";
+      ctx.fillStyle = "#444444";
+
+      ctx.font = topFont;
+      ctx.fillText("Edited by", textLeftX, line1Y);
+
+      ctx.font = nameFont;
+      ctx.fillText("Tahmid Towsif Safat", textLeftX, line2Y);
+      ctx.restore();
+    }
+
+    convertBtn.addEventListener("click", async () => {
+      if (!selectedFile) return;
+      convertBtn.disabled = true;
+      statusEl.textContent = "Reading PDF...";
+
+      try {
+        const headerRatio = Math.min(0.4, Math.max(0.05, parseFloat(headerRatioInput.value) || 0.20));
+        const dividerRatio = Math.min(0.6, Math.max(0.4, parseFloat(dividerRatioInput.value) || 0.50));
+
+        const buf = await selectedFile.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: buf }).promise;
+        const renderedPages = [];
+
+        for (let p = 1; p <= pdf.numPages; p++) {
+          statusEl.textContent = `Rendering page ${p} of ${pdf.numPages}...`;
+          const page = await pdf.getPage(p);
+          const viewport = page.getViewport({ scale: RENDER_SCALE });
+          const [c, ctx] = makeCanvas(viewport.width, viewport.height);
+          await page.render({ canvasContext: ctx, viewport }).promise;
+          renderedPages.push(c);
+        }
+
+        statusEl.textContent = "Slicing columns and packing A4 pages...";
+        const p1 = renderedPages[0];
+        const headerH = Math.floor(p1.height * headerRatio);
+        const rawBanner = trimWhitespace(cropRect(p1, 0, 0, p1.width, headerH), 6);
+        const banner = scaleToWidth(rawBanner, A4_W - 2 * MARGIN);
+
+        const strips = [];
+        for (let idx = 0; idx < renderedPages.length; idx++) {
+          const full = renderedPages[idx];
+          const topY = idx === 0 ? Math.floor(full.height * headerRatio) : 0;
+          const body = eraseCenterDivider(
+            cropRect(full, 0, topY, full.width, full.height - topY),
+            dividerRatio,
+            8
+          );
+          const mid = Math.floor(body.width / 2);
+          const halves = [
+            cropRect(body, 0, 0, mid, body.height),
+            cropRect(body, mid, 0, body.width - mid, body.height),
+          ];
+          for (const half of halves) {
+            const trimmed = trimWhitespace(half, 4);
+            strips.push(scaleToWidth(trimmed, COL_W));
+          }
+        }
+
+        const outPages = [];
+        let [canvas, ctx] = makeCanvas(A4_W, A4_H);
+        const bannerY = MARGIN;
+        ctx.drawImage(banner, MARGIN, bannerY);
+        const col1StartY = bannerY + banner.height + 10;
+        drawDividers(ctx, col1StartY);
+
+        let col = 0;
+        let y = col1StartY;
+
+        const currentTopY = () => (outPages.length === 0 ? col1StartY : MARGIN);
+        const columnBottomY = (c) => (c === COLS - 1 ? MAX_COL_Y - FOOTER_RESERVE_H : MAX_COL_Y);
+
+        const advanceColumn = () => {
+          col += 1;
+          if (col >= COLS) {
+            drawLastColumnFooter(ctx);
+            outPages.push(canvas);
+            [canvas, ctx] = makeCanvas(A4_W, A4_H);
+            col = 0;
+            y = MARGIN;
+            drawDividers(ctx, y);
+          } else {
+            y = currentTopY();
+          }
+        };
+
+        for (let rem of strips) {
+          while (rem.height > 0) {
+            const availH = columnBottomY(col) - y;
+            if (availH <= 24) {
+              advanceColumn();
+              continue;
+            }
+            const x = MARGIN + col * (COL_W + COL_GAP);
+            if (rem.height <= availH) {
+              ctx.drawImage(rem, x, y);
+              y += rem.height + 6;
+              break;
+            } else {
+              const cutY = findCleanGapCut(rem, availH, 100);
+              const part = cropRect(rem, 0, 0, rem.width, cutY);
+              ctx.drawImage(part, x, y);
+              rem = trimWhitespace(cropRect(rem, 0, cutY, rem.width, rem.height - cutY), 4);
+              advanceColumn();
+            }
+          }
+        }
+
+        if (col > 0 || y > currentTopY()) {
+          drawLastColumnFooter(ctx);
+          outPages.push(canvas);
+        }
+
+        statusEl.textContent = "Building downloadable A4 PDF...";
+        const { jsPDF } = window.jspdf;
+        const doc = new jsPDF({
+          orientation: "portrait",
+          unit: "px",
+          format: [A4_W, A4_H],
+          hotfixes: ["px_scaling"],
+        });
+
+        outPages.forEach((pageCanvas, i) => {
+          if (i > 0) doc.addPage([A4_W, A4_H], "portrait");
+          const imgData = pageCanvas.toDataURL("image/jpeg", 0.92);
+          doc.addImage(imgData, "JPEG", 0, 0, A4_W, A4_H);
+        });
+
+        const baseName = selectedFile.name.replace(/\.pdf$/i, "");
+        doc.save(`${baseName}_3col_A4.pdf`);
+        statusEl.textContent = `Done! Downloaded ${baseName}_3col_A4.pdf (${outPages.length} A4 page(s)).`;
+      } catch (err) {
+        console.error(err);
+        statusEl.textContent = `Error: ${err.message || "Could not process PDF."}`;
+      } finally {
+        convertBtn.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
